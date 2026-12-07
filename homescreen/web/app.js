@@ -576,6 +576,14 @@ async function selectionToLibrary() {
 
 let DEV = { switching: false, current: null, devices: [] };
 
+// a connected device this Mac isn't paired with yet, by what's missing
+const TRUST_HINTS = {
+  unlock: "Unlock it, then click here to check again",
+  tap: "Tap Trust on the device, enter its passcode, then click here",
+  denied: "Not trusted. Unplug it, plug it in again and tap Trust",
+  cable: "Connect it with a cable once to trust this Mac",
+};
+
 const deviceLabel = () => {
   const d = DEV.devices.find((x) => x.udid === DEV.current);
   return d ? d.name || d.udid : "";
@@ -586,7 +594,7 @@ async function loadDevices() {
   $("#device-btn").classList.toggle("static", !DEV.switching);
   // nothing chosen yet: take the first connected device
   if (DEV.switching && !DEV.devices.some((d) => d.udid === DEV.current)) {
-    const first = DEV.devices.find((d) => d.connected);
+    const first = DEV.devices.find((d) => d.connected && !d.trust);
     if (first) return selectDevice(first.udid, true);
   }
   renderDeviceMenu();
@@ -601,13 +609,16 @@ function renderDeviceMenu() {
   }
   for (const d of DEV.devices) {
     const b = el("button", "device-row" + (d.udid === DEV.current ? " current" : ""));
-    const dot = el("i", d.connected ? "on" : "off");
+    const dot = el("i", d.trust ? "wait" : d.connected ? "on" : "off");
     const text = el("span", "t");
     text.append(el("b", null, d.name || d.udid),
       el("small", null, [d.version && ((d.model || "").startsWith("iPad") ? "iPadOS " : "iOS ") + d.version,
         d.connected ? d.connection : "not connected", d.draft && "draft saved"].filter(Boolean).join(" · ")));
+    if (d.trust) text.append(el("small", "trust", TRUST_HINTS[d.trust] || TRUST_HINTS.tap));
     b.append(dot, text);
-    b.onclick = () => { m.hidden = true; if (d.udid !== DEV.current) selectDevice(d.udid); };
+    // not trusted yet: a click checks again (the device may have been unlocked or trusted since)
+    b.onclick = d.trust ? (e) => { e.stopPropagation(); loadDevices(); }
+      : () => { m.hidden = true; if (d.udid !== DEV.current) selectDevice(d.udid); };
     m.appendChild(b);
   }
   const r = el("button", "menu-foot", "Refresh list");

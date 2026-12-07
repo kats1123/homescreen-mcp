@@ -244,9 +244,45 @@ async def post_apply(request: Request) -> Response:
 _names: dict[str, dict[str, Any]] = {}  # udid -> name/model/version, looked up once per launch
 
 
+async def _lookup(serial: str, usb: bool) -> dict[str, Any] | None:
+    """Name, model and version of a device usbmuxd lists, or None if it's gone.
+
+    A device this Mac isn't paired with yet (a new iPhone, or one never trusted here) still
+    answers these, so it's listed with what's missing instead of being left out: "trust" is
+    "unlock", "tap" (its Trust prompt is up), "denied" or "cable" (only seen over Wi-Fi). Over USB
+    this asks the device to show Trust This Computer, without waiting for an answer."""
+    from pymobiledevice3.exceptions import PasswordRequiredError, UserDeniedPairingError
+    from pymobiledevice3.lockdown import create_using_usbmux
+    try:
+        ld = await create_using_usbmux(serial=serial, autopair=False)
+    except Exception:
+        return None
+    try:
+        v = ld.all_values
+        info: dict[str, Any] = {"name": v.get("DeviceName"), "model": v.get("ProductType"),
+                                "version": v.get("ProductVersion"), "class": v.get("DeviceClass")}
+        if not ld.paired:
+            if not usb:
+                info["trust"] = "cable"
+            else:
+                try:
+                    await ld.pair(timeout=0)  # shows Trust This Computer; paired if already tapped
+                except PasswordRequiredError:
+                    info["trust"] = "unlock"
+                except UserDeniedPairingError:
+                    info["trust"] = "denied"
+                except Exception:  # PairingDialogResponsePendingError: the prompt is up
+                    info["trust"] = "tap"
+        return info
+    finally:
+        try:
+            await ld.close()
+        except Exception:
+            pass
+
+
 async def _connected() -> dict[str, dict[str, Any]]:
     from pymobiledevice3 import usbmux
-    from pymobiledevice3.lockdown import create_using_usbmux
     out: dict[str, dict[str, Any]] = {}
     try:
         devs = await usbmux.list_devices()
@@ -255,14 +291,13 @@ async def _connected() -> dict[str, dict[str, Any]]:
     for d in sorted(devs, key=lambda d: d.connection_type != "USB"):  # USB first
         if d.serial in out:
             continue
-        if d.serial not in _names:
-            try:
-                v = (await create_using_usbmux(serial=d.serial)).all_values
-                _names[d.serial] = {"name": v.get("DeviceName"), "model": v.get("ProductType"),
-                                    "version": v.get("ProductVersion"), "class": v.get("DeviceClass")}
-            except Exception:
-                continue  # locked and never trusted, or gone already
-        out[d.serial] = {**_names[d.serial], "connection": "USB" if d.connection_type == "USB" else "Wi-Fi"}
+        usb = d.connection_type == "USB"
+        info = _names.get(d.serial) or await _lookup(d.serial, usb)
+        if info is None:
+            continue  # gone already
+        if "trust" not in info:
+            _names[d.serial] = info  # not yet trusted: ask again on the next refresh
+        out[d.serial] = {**info, "connection": "USB" if usb else "Wi-Fi"}
     return out
 
 
