@@ -378,3 +378,63 @@ def test_usage_from_memory_reports(tmp_path):
     assert o["com.g.resident"] < o["com.g.game"]                  # in memory every day: discounted
     assert set(r["background"]) == {"com.g.chat", "com.g.resident"}
     assert not from_memory_reports([], apps, set(apps))["ok"]
+
+
+def test_device_list_shows_devices_not_trusted_yet(monkeypatch):
+    """A device usbmuxd lists but this Mac isn't paired with (e.g. a new iPhone) is listed with what's
+    missing, instead of being dropped (locked) or blocking the list until Trust is tapped."""
+    from pymobiledevice3 import lockdown, usbmux
+    from pymobiledevice3.exceptions import PairingDialogResponsePendingError, PasswordRequiredError
+    import homescreen.ui as ui
+
+    class Mux:
+        def __init__(self, serial, kind):
+            self.serial, self.connection_type = serial, kind
+
+    class Lockdown:
+        def __init__(self, serial, paired, pair_error=None):
+            self.all_values = {"DeviceName": f"dev {serial}", "ProductType": "iPhone19,4",
+                               "ProductVersion": "27.2", "DeviceClass": "iPhone"}
+            self.paired, self.pair_error, self.closed, self.pair_calls = paired, pair_error, False, []
+
+        async def pair(self, timeout=None):
+            self.pair_calls.append(timeout)
+            if self.pair_error:
+                raise self.pair_error
+            self.paired = True
+
+        async def close(self):
+            self.closed = True
+
+    made = {}
+    plan = {"OLD": (True, None), "LOCKED": (False, PasswordRequiredError()),
+            "NEW": (False, PairingDialogResponsePendingError()), "TAPPED": (False, None), "WIFI": (False, None)}
+
+    async def create(serial=None, autopair=True, **kw):
+        assert autopair is False  # listing must never wait for the Trust prompt
+        if serial == "GONE":
+            raise ConnectionError("unplugged")
+        made[serial] = Lockdown(serial, *plan[serial])
+        return made[serial]
+
+    async def list_devices():
+        return [Mux("WIFI", "Network"), Mux("OLD", "USB"), Mux("OLD", "Network"), Mux("LOCKED", "USB"),
+                Mux("NEW", "USB"), Mux("TAPPED", "USB"), Mux("GONE", "USB")]
+
+    monkeypatch.setattr(usbmux, "list_devices", list_devices)
+    monkeypatch.setattr(lockdown, "create_using_usbmux", create)
+    monkeypatch.setattr(ui, "_names", {})
+    out = asyncio.run(ui._connected())
+    assert set(out) == {"OLD", "LOCKED", "NEW", "TAPPED", "WIFI"}
+    assert out["OLD"]["connection"] == "USB" and "trust" not in out["OLD"]
+    assert out["LOCKED"]["trust"] == "unlock" and out["NEW"]["trust"] == "tap"
+    assert "trust" not in out["TAPPED"] and made["TAPPED"].pair_calls == [0]  # trusted since: paired now
+    assert out["WIFI"]["trust"] == "cable" and made["WIFI"].pair_calls == []  # no pairing over Wi-Fi
+    assert out["NEW"]["model"] == "iPhone19,4" and out["NEW"]["name"] == "dev NEW"
+    assert all(ld.closed for ld in made.values())
+    # trusted devices are remembered; untrusted ones are asked again on the next refresh
+    assert set(ui._names) == {"OLD", "TAPPED"}
+    plan["NEW"] = (False, None)  # the user tapped Trust
+    made.clear()
+    out = asyncio.run(ui._connected())
+    assert "trust" not in out["NEW"] and "OLD" not in made

@@ -52,6 +52,8 @@ input:focus { border-color: var(--accent); }
 .device-row i { width: 8px; height: 8px; border-radius: 50%; flex: none; }
 .device-row i.on { background: var(--ok); }
 .device-row i.off { background: var(--line); }
+.device-row i.wait { background: var(--warn); }
+.device-row small.trust { color: var(--fg); max-width: 240px; white-space: normal; }
 .device-row .t { display: flex; flex-direction: column; }
 .device-row small { color: var(--muted); font-size: 11px; }
 .device-row.current { background: var(--drop); }
