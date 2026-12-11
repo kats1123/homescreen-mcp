@@ -135,11 +135,17 @@ async def _json(request: Request) -> dict[str, Any]:
     return body if isinstance(body, dict) else {}
 
 
-def _guard(request: Request) -> Response | None:
+def _guard(request: Request, token: bool = False) -> Response | None:
+    """token: also require the token on a GET. Use it for GETs that reach the device, which any
+    site open in the browser could otherwise trigger. An <img> can't send headers, so such a GET
+    may carry the token as ?token= instead."""
     host = (request.headers.get("host") or "").rsplit(":", 1)[0].strip("[]")
     if host not in LOCAL_HOSTS:
         return JSONResponse({"error": "bad host"}, status_code=403)
-    if request.method == "POST" and request.headers.get("x-token") != TOKEN:
+    given = request.headers.get("x-token")
+    if token and request.method != "POST":
+        given = given or request.query_params.get("token")
+    if (request.method == "POST" or token) and given != TOKEN:
         return JSONResponse({"error": "bad token"}, status_code=403)
     return None
 
@@ -267,7 +273,7 @@ async def _connected() -> dict[str, dict[str, Any]]:
 
 
 async def get_devices(request: Request) -> Response:
-    if (bad := _guard(request)):
+    if (bad := _guard(request, token=True)):  # connecting can pop "Trust This Computer"
         return bad
     if not config.switching():
         return JSONResponse({"switching": False, "current": None, "devices": []})
@@ -311,7 +317,7 @@ async def post_restore(request: Request) -> Response:
 
 
 async def get_icon(request: Request) -> Response:
-    if (bad := _guard(request)):
+    if (bad := _guard(request, token=True)):  # fetches from the device
         return bad
     bundle = request.query_params.get("id", "")
     async with _icon_gate:
