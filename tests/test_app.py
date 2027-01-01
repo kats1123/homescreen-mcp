@@ -333,6 +333,53 @@ def test_hidden_webclips_are_learned_and_kept_in_app_library(tmp_path):
     assert all(x["displayIdentifier"] != "C5066B8C" for p in phone.state for x in p)
 
 
+def _pinned_then_hidden_clip(tmp_path):
+    """A phone with one remembered gap, whose next write also surfaces an unknown web clip."""
+    a = lambda i: {"bundleIdentifier": f"com.w.a{i}", "displayIdentifier": f"com.w.a{i}", "displayName": f"A{i}"}
+    phone = HiddenWebClipPhone([[a(0)], [a(i) for i in range(1, 6)]], [])
+    s = Session(phone, tmp_path / "data")
+    asyncio.run(s.read())
+    s.edit(lambda lay: lay.pin("com.w.a5", 1, 18))
+    assert asyncio.run(s.apply(s.require().token()))["ok"]
+    assert s.require().pins == {"com.w.a5": 18}
+    phone.hidden.append({"displayIdentifier": "C5066B8C", "displayName": "Odds", "webClipURL": "/"})
+    s.edit(lambda lay: lay.unpin("com.w.a5"))
+    return s, phone
+
+
+def test_partly_matching_write_replaces_remembered_gaps(tmp_path):
+    s, _ = _pinned_then_hidden_clip(tmp_path)
+    assert not asyncio.run(s.apply(s.require().token()))["ok"]
+    assert s.require().pins == {}
+    asyncio.run(s.read())
+    assert s.require().pins == {}                             # the closed gap doesn't come back
+
+
+def test_ignored_write_keeps_remembered_gaps(tmp_path):
+    s, phone = _pinned_then_hidden_clip(tmp_path)
+    s.edit(lambda lay: lay.move("com.w.a1", "library"))
+
+    async def ignored(state, library, pins=None):
+        pass
+    phone.write = ignored
+    assert not asyncio.run(s.apply(s.require().token()))["ok"]
+    assert s.require().pins == {"com.w.a5": 18}
+
+
+def test_lost_response_replaces_remembered_gaps_if_it_landed(tmp_path):
+    s, phone = _pinned_then_hidden_clip(tmp_path)
+    phone.hidden.clear()
+    write = phone.write
+
+    async def lost(*args):
+        await write(*args)
+        raise ConnectionError("gone")
+    phone.write = lost
+    assert asyncio.run(s.apply(s.require().token()))["ok"]
+    asyncio.run(s.read())
+    assert s.require().pins == {}
+
+
 def test_ipad_grid_from_icon_metrics():
     from homescreen.model import Grid
     g = Grid.from_metrics({"homeScreenIconColumns": 5, "homeScreenIconRows": 6, "homeScreenIconDockMaxCount": 26,
