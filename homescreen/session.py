@@ -414,6 +414,7 @@ class Session:
         # A backup made before the App Library was tracked has no library list; judge the
         # result on dock and pages only (the source keeps unlisted apps in the library).
         lib_known = target_lib is not None
+        self.source.grid = self.grid  # gaps are written as cells of this grid
         try:
             await self.source.write(target, target_lib, pins)
         except Exception as e:

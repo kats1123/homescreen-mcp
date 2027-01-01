@@ -264,6 +264,39 @@ def test_gaps_round_trip_dict_format(tmp_path):
     assert "listMetadata" not in to_root_archive(lay.to_state(), [], [{}, {}])
 
 
+def test_gaps_are_written_with_the_device_grid(tmp_path):
+    """An iPad told its cells are on a 4 x 6 grid drops the gaps."""
+    from homescreen.device import PhoneSource
+    a = lambda i: {"bundleIdentifier": f"com.g.a{i}", "displayIdentifier": f"com.g.a{i}", "displayName": f"A{i}"}
+    for cols, cell in ((5, 27), (4, 23)):
+        sent = []
+
+        class Device(PhoneSource):
+            async def info(self):
+                return {"UniqueDeviceID": f"dev{cols}", "icon_metrics": {"homeScreenIconColumns": cols, "homeScreenIconRows": 6}}
+
+            async def read_raw(self, format_version):
+                return [[], [a(i) for i in range(4)]]
+
+            async def installed_apps(self):
+                return {}
+
+            async def _call(self, fn):
+                class SpringBoard:
+                    async def set_icon_state(self, payload):
+                        sent.append(payload)
+                await fn(SpringBoard())
+
+        data = tmp_path / f"data{cols}"
+        s = Session(Device(), data)
+        asyncio.run(s.read())
+        s.edit(lambda lay: lay.pin("com.g.a3", 1, cell))
+        s = Session(Device(), data)                            # restarted: the grid comes from the draft
+        assert asyncio.run(s.apply(s.require().token()))["ok"]
+        assert list(sent[0]["listMetadata"].values()) == [{
+            "fixedLocations": {"com.g.a3": cell}, "fixedLocationsGridColumns": cols, "fixedLocationsGridRows": 6}]
+
+
 def test_gaps_remembered_when_device_cannot_report_them(tmp_path):
     """A real phone never reports gaps; gaps set in Homescreen must survive a re-read."""
     path = tmp_path / "phone.plist"
