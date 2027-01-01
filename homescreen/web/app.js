@@ -19,7 +19,7 @@ let query = "";
 // ---- server ----------------------------------------------------------------------------
 
 async function api(path, body) {
-  const opts = body === undefined ? {} : {
+  const opts = body === undefined ? { headers: { "X-Token": window.HS_TOKEN } } : {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-Token": window.HS_TOKEN },
     body: JSON.stringify(body),
@@ -58,7 +58,7 @@ function iconImg(item, cls) {
     const img = new Image();
     img.loading = "lazy";
     img.alt = "";
-    img.src = "/icon?id=" + encodeURIComponent(item.icon);
+    img.src = "/icon?id=" + encodeURIComponent(item.icon) + "&token=" + encodeURIComponent(window.HS_TOKEN);
     img.onerror = () => { img.remove(); fallback(wrap, item.name); };
     wrap.appendChild(img);
   } else {

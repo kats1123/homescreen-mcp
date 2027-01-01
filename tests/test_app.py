@@ -120,7 +120,13 @@ def test_app_api_guards_and_ops(dict_phone, tmp_path, monkeypatch):
     r = c.post("/api/apply", json={"token": v["diff"]["apply_token"]}, headers=h).json()
     assert r["result"]["ok"]
     assert c.get("/api/backups").json()["backups"]
-    assert c.get("/icon", params={"id": app_id}).status_code == 200
+    # GETs that reach the device need the token too: header, or ?token= for <img>
+    assert c.get("/icon", params={"id": app_id}).status_code == 403
+    assert c.get("/icon", params={"id": app_id, "token": "wrong"}).status_code == 403
+    assert c.get("/icon", params={"id": app_id, "token": ui.TOKEN}).status_code == 200
+    assert c.get("/icon", params={"id": app_id}, headers=h).status_code == 200
+    assert c.get("/api/devices").status_code == 403
+    assert c.get("/api/devices", headers=h).status_code == 200
 
 
 def test_screen_time_reader_and_optimizer(tmp_path):
