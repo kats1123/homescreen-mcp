@@ -338,6 +338,13 @@ class Session:
                     mem[key] = lay.pins[n.id]
         self._gaps_path.write_text(json.dumps(mem, indent=1, sort_keys=True))
 
+    def _remember_written_gaps(self, after: list[Any], after_lib: list[Any] | None,
+                               pins: list[dict[str, int]] | None) -> None:
+        """Remember the gaps that were just written (the phone won't report them back)."""
+        written = Layout(after, library=after_lib, grid=self.grid)
+        node_pins(written, {k: v for page in pins or [] for k, v in page.items()})
+        self._remember_gaps(written)
+
     def _layout_from(self, state: list[Any], library: list[Any] | None) -> Layout:
         """A Layout with gaps: from the source when it can report them, else from memory."""
         lay = Layout(state, library=library, grid=self.grid)
@@ -424,6 +431,8 @@ class Session:
             landed = (placed_structure(after, after_lib if lib_known else None,
                                        want_pins if got_pins is None else got_pins, self.grid)
                       == placed_structure(target, target_lib, want_pins, self.grid))
+            if landed:
+                self._remember_written_gaps(after, after_lib, pins)
             return {"ok": landed, "backup": backup.name,
                     "error": f"write call failed ({e}); re-read shows the new layout "
                              f"{'DID' if landed else 'did NOT'} land. Not retrying."}
@@ -455,11 +464,10 @@ class Session:
                 res["hidden_webclips"] = surfaced
                 res["hint"] = ("iOS put web clips it had never reported into free spots. They're "
                                "remembered now: move them to the App Library and apply again.")
-        if ok:
-            # remember the gaps that were just written (the phone won't report them back)
-            written = Layout(after, library=after_lib, grid=self.grid)
-            node_pins(written, {k: v for page in pins or [] for k, v in page.items()})
-            self._remember_gaps(written)
+        # A partial mismatch still replaced the phone's gaps, so the old ones must not be kept:
+        # they'd be drawn over the new layout. Keep them only if the write changed nothing.
+        if ok or structure(after, after_lib) != structure(current, current_lib):
+            self._remember_written_gaps(after, after_lib, pins)
         self.layout = self._layout_from(after, after_lib)
         self._undo.clear()
         self._redo.clear()
