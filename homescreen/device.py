@@ -25,7 +25,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Protocol
 
-from .model import is_folder, is_widget
+from .model import IPHONE, Grid, is_folder, is_widget
 
 Layout = tuple[list[Any], list[Any] | None]
 
@@ -35,6 +35,7 @@ NAME_MARK = "__nameFromDefault__"  # folder had no displayName of its own
 
 class Source(Protocol):
     name: str
+    grid: Grid  # the device's Home Screen grid; the session sets it before a write
 
     async def info(self) -> dict[str, Any]: ...
     async def read(self) -> Layout: ...
@@ -106,11 +107,11 @@ def _modern(x: Any) -> Any:
 
 
 def to_root_archive(state: list[Any], library: list[Any],
-                    pins: list[dict[str, int]] | None = None) -> dict[str, Any]:
+                    pins: list[dict[str, int]] | None = None, grid: Grid = IPHONE) -> dict[str, Any]:
     """The dict form SpringBoard's importIconState accepts, App Library included.
     pins: per page, {identifier: grid cell} for items placed with gaps around them. The Today
     View keeps its value on the phone; page ids and gaps are replaced (iOS doesn't report gaps
-    over USB, so the phone's own gaps are lost either way)."""
+    over USB, so the phone's own gaps are lost either way). grid: the grid the cells refer to."""
     out = {
         "buttonBar": [_modern(x) for x in state[0]],
         "iconLists": [[_modern(x) for x in page] for page in state[1:]],
@@ -119,12 +120,14 @@ def to_root_archive(state: list[Any], library: list[Any],
     if pins and any(pins):
         ids = [str(uuid.uuid4()).upper() for _ in out["iconLists"]]
         out["listUniqueIdentifiers"] = ids
-        out["listMetadata"] = _list_metadata(ids, pins)
+        out["listMetadata"] = _list_metadata(ids, pins, grid)
     return out
 
 
-def _list_metadata(ids: list[str], pins: list[dict[str, int]]) -> dict[str, Any]:
-    return {ids[i]: {"fixedLocations": dict(p), "fixedLocationsGridColumns": 4, "fixedLocationsGridRows": 6}
+def _list_metadata(ids: list[str], pins: list[dict[str, int]], grid: Grid) -> dict[str, Any]:
+    # The cells only mean something on the device's own grid: an iPad (5 x 6) told 4 x 6 drops the gaps.
+    return {ids[i]: {"fixedLocations": dict(p), "fixedLocationsGridColumns": grid.cols,
+                     "fixedLocationsGridRows": grid.rows}
             for i, p in enumerate(pins) if p and i < len(ids)}
 
 
@@ -151,7 +154,7 @@ def disk_to_model(raw: dict[str, Any], names: dict[str, str] | None = None) -> L
 
 
 def model_to_disk(state: list[Any], library: list[Any] | None, base: dict[str, Any],
-                  pins: list[dict[str, int]] | None = None) -> dict[str, Any]:
+                  pins: list[dict[str, int]] | None = None, grid: Grid = IPHONE) -> dict[str, Any]:
     """Rebuild the dict format; keys we don't touch (today view, ids) come from base. pins
     (per page) replace the gaps when given."""
     out = dict(base)
@@ -163,7 +166,7 @@ def model_to_disk(state: list[Any], library: list[Any] | None, base: dict[str, A
     if pins is not None:
         if "listUniqueIdentifiers" not in out:
             out["listUniqueIdentifiers"] = [str(uuid.uuid4()).upper() for _ in out["iconLists"]]
-        meta = _list_metadata(out["listUniqueIdentifiers"], pins)
+        meta = _list_metadata(out["listUniqueIdentifiers"], pins, grid)
         if meta:
             out["listMetadata"] = meta
         else:
@@ -191,6 +194,8 @@ class PhoneSource:
     HOMESCREEN_WRITE=list sends the bare list instead (iOS then moves every App Library app
     onto a page). HOMESCREEN_FORMAT picks the formatVersion for getIconState (default "2").
     """
+
+    grid = IPHONE
 
     def __init__(self, udid: str | None = None, format_version: str | None = None):
         self.udid = udid
@@ -258,7 +263,7 @@ class PhoneSource:
     async def write(self, state: list[Any], library: list[Any] | None,
                     pins: list[dict[str, int]] | None = None) -> None:
         if self._last_dict is not None:
-            payload: Any = model_to_disk(state, library, self._last_dict, pins)
+            payload: Any = model_to_disk(state, library, self._last_dict, pins, self.grid)
         elif self.write_mode == "list":
             if library:
                 raise ValueError("HOMESCREEN_WRITE=list can't keep apps in the App Library")
@@ -270,7 +275,7 @@ class PhoneSource:
             listed = {_leaf_id(x) for x in library if isinstance(x, dict)}
             library += [x for x in library_from_installed(state, await self.installed_apps())
                         if x["bundleIdentifier"] not in listed]
-            payload = to_root_archive(state, library, pins)
+            payload = to_root_archive(state, library, pins, self.grid)
         await self._call(lambda sb: sb.set_icon_state(payload))
 
     async def icon_png(self, bundle_id: str) -> bytes | None:
@@ -308,6 +313,8 @@ def _run(*args: str) -> str:
 class SimSource:
     """A booted iOS Simulator. Reads and writes SpringBoard's IconState.plist, then restarts
     SpringBoard so it loads the new layout (it re-saves the file if it changes anything)."""
+
+    grid = IPHONE
 
     def __init__(self, udid: str):
         self.udid = udid
@@ -352,7 +359,7 @@ class SimSource:
     async def write(self, state: list[Any], library: list[Any] | None,
                     pins: list[dict[str, int]] | None = None) -> None:
         base = plistlib.loads(self.path.read_bytes())
-        out = model_to_disk(state, library, base, pins if pins is not None else [])
+        out = model_to_disk(state, library, base, pins if pins is not None else [], self.grid)
         before = self._springboard_pid()
         self.path.write_bytes(plistlib.dumps(out, fmt=plistlib.FMT_BINARY))
         # SIGKILL so SpringBoard can't save its old in-memory layout over ours on the way out
@@ -407,6 +414,8 @@ class FileSource:
     Optional sidecar <file>.icons/<bundle_id>.png supplies icons.
     """
 
+    grid = IPHONE
+
     def __init__(self, path: str | Path):
         self.path = Path(path)
         self.name = f"file:{self.path.name}"
@@ -422,7 +431,7 @@ class FileSource:
     async def write(self, state: list[Any], library: list[Any] | None,
                     pins: list[dict[str, int]] | None = None) -> None:
         raw = plistlib.loads(self.path.read_bytes())
-        out = model_to_disk(state, library, raw, pins if pins is not None else []) if is_dict_format(raw) else state
+        out = model_to_disk(state, library, raw, pins if pins is not None else [], self.grid) if is_dict_format(raw) else state
         self.path.write_bytes(plistlib.dumps(out, fmt=plistlib.FMT_BINARY))
 
     async def icon_png(self, bundle_id: str) -> bytes | None:
